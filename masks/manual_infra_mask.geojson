@@ -1,0 +1,17 @@
+{
+ "type": "FeatureCollection",
+ "name": "drk_vssl_manual_infra_mask",
+ "features": [],
+ "drk_vssl": {
+  "generated_utc": "2026-11-28T07:35:14Z",
+  "rule": "Human-verified infrastructure ONLY. Never add anchorages. Coordinates [lon, lat] WGS84.",
+  "feature_properties": [
+   "source",
+   "feature_type",
+   "buffer_m",
+   "verified_by",
+   "verified_utc",
+   "note"
+  ]
+ }
+}

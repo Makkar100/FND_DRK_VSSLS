@@ -8,3 +8,11 @@ Phase0-steps.pdf
 local_docs/
 outputs/
 Notes/
+# Phase 2A
+.env
+data/sar/
+!.env.example
+outputs/sar/
+
+# Map: public-demo salt (keeps anonymized IDs unguessable)
+map/.public_salt

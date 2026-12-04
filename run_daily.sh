@@ -4,13 +4,13 @@
 #   1. Sync AIS Parquet from Google Drive   (rclone copy gdrive:drk-vssl/ais ./data/ais)
 #   2. Audit the data                       (audit_phase1.py)
 #   3. Detect dark gaps                     (detect_gaps_phase1.py)
-#   4. Build the map                        (build_map_phase1.py)
+#   4. Build the map                        (map/build_map.py)
 #
 # Usage:
 #   ./run_daily.sh              # sync, then run the analysis
 #   ./run_daily.sh --no-sync    # skip the download, re-run the analysis on local data
 #
-# Needs: python3 with duckdb folium h3 pandas pyarrow; rclone (only when syncing).
+# Needs: python3 with duckdb h3 pandas pyarrow; rclone (only when syncing).
 # Works with the stock macOS bash 3.2. Stops at the first failing step.
 
 set -euo pipefail
@@ -52,8 +52,8 @@ echo "DRK VSSL Phase 1 daily run - $(date '+%Y-%m-%d %H:%M:%S %Z')"
 echo "Folder: $SCRIPT_DIR"
 
 # Pre-flight: fail fast with a clear hint instead of a Python traceback.
-if ! python3 -c "import duckdb, folium, h3, pandas, pyarrow" >/dev/null 2>&1; then
-  echo "Missing Python packages. Run:  python3 -m pip install duckdb folium h3 pandas pyarrow" >&2
+if ! python3 -c "import duckdb, h3, pandas, pyarrow" >/dev/null 2>&1; then
+  echo "Missing Python packages. Run:  python3 -m pip install duckdb h3 pandas pyarrow" >&2
   exit 1
 fi
 
@@ -79,8 +79,8 @@ step 3 "Detecting dark gaps (detect_gaps_phase1.py)"
 python3 detect_gaps_phase1.py
 
 CURRENT_STEP=4
-step 4 "Building map (build_map_phase1.py)"
-python3 build_map_phase1.py
+step 4 "Building map (map/build_map.py)"
+python3 map/build_map.py
 
 CURRENT_STEP=0
 ELAPSED=$((SECONDS - START))

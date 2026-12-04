@@ -1,0 +1,36 @@
+<!-- DRK VSSL operational map overlay: HUD, layer pills, inspector drawer, zoom. Filled by map.js. -->
+<div id="drk-hud" class="drk-panel" aria-live="polite">
+  <div class="drk-hud-brand">
+    <span class="drk-mark"></span><span>DRK VSSL</span><span class="drk-sep">//</span><span>EASTERN OPL</span>
+    <span id="drk-mode" class="drk-mode">LOCAL</span>
+  </div>
+  <dl class="drk-hud-grid">
+    <dt>AOI</dt><dd id="drk-aoi"></dd>
+    <dt>UTC</dt><dd id="drk-utc"></dd>
+    <dt>CUR</dt><dd id="drk-cur">--</dd>
+    <dt>LYR</dt><dd id="drk-lyr"></dd>
+    <dt>RUN</dt><dd id="drk-run"></dd>
+  </dl>
+  <button id="drk-key-toggle" class="drk-link" type="button" aria-expanded="false">KEY ▸</button>
+  <div id="drk-key" hidden></div>
+</div>
+
+<nav id="drk-pills" class="drk-panel" aria-label="Layers"></nav>
+
+<div id="drk-zoom" class="drk-panel" role="group" aria-label="Zoom">
+  <button type="button" data-zoom="in" title="Zoom in">+</button>
+  <button type="button" data-zoom="out" title="Zoom out">−</button>
+  <button type="button" data-zoom="fit" title="Fit AOI">⌖</button>
+</div>
+
+<aside id="drk-drawer" class="drk-panel" aria-hidden="true">
+  <header>
+    <div class="drk-drawer-kicker" id="drk-drawer-kicker"></div>
+    <button type="button" id="drk-drawer-close" class="drk-close" aria-label="Close">×</button>
+    <div class="drk-drawer-chip" id="drk-drawer-chip"></div>
+    <h2 id="drk-drawer-title"></h2>
+  </header>
+  <div id="drk-drawer-body"></div>
+</aside>
+
+<div id="drk-banner" hidden>PUBLIC DEMO // ANONYMIZED · AGGREGATE OUTPUTS ONLY · NO RAW AIS</div>
