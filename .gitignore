@@ -16,3 +16,11 @@ outputs/sar/
 
 # Map: public-demo salt (keeps anonymized IDs unguessable)
 map/.public_salt
+
+# Generated masks (rebuilt by run_daily.sh: OSM download / your AIS data)
+masks/osm_coast_ports.geojson
+masks/anchorages_phase3.geojson
+
+# Local clutter
+drk_vssl_copy/
+.idea/claudeCodeTabState.xml

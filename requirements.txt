@@ -18,3 +18,5 @@ pandas>=1.5
 # Phase 3: anchorages + AIS analytics (DuckDB already used by Phase 1)
 duckdb>=0.10
 
+# Phase 5: interactive OSINT map (CartoDB tiles need CARTO_API_KEY in env or .env)
+folium>=0.17
