@@ -1,27 +1,29 @@
 #!/usr/bin/env bash
-# run_daily.sh - DRK VSSL daily pipeline, Phase 1 through Phase 5.
+# run_daily.sh - DRK VSSL daily pipeline: Phases 1-4, then the maps.
 #
 #   1. Sync AIS Parquet from Google Drive   (rclone copy gdrive:drk-vssl/ais ./data/ais)
 #   2. Audit the data                       (audit_phase1.py)
 #   3. Detect dark gaps                     (detect_gaps_phase1.py)
-#   4. Build the Phase 1 map                (map/build_map.py)
-#   5. Phase 2 SAR: fetch new Sentinel-1 crops, detect ships, match to AIS
-#   6. Phase 3-1 anchorages                 (build_anchorages_phase3.py)
-#   7. Phase 3-2 AIS analytics              (ais_analytics_phase3.py)
-#   8. Phase 4 review queue + optical check (review_queue_phase4.py, fetch_s2_optical_phase4.py)
-#   9. Phase 5 map                          (build_osint_map_phase5.py)
+#   4. Phase 2 SAR: fetch new Sentinel-1 crops, detect ships, match to AIS
+#   5. Phase 3-1 anchorages                 (build_anchorages_phase3.py)
+#   6. Phase 3-2 AIS analytics              (ais_analytics_phase3.py)
+#   7. Phase 4 review queue + optical check (review_queue_phase4.py, fetch_s2_optical_phase4.py)
+#   8. Maps, always last                    (map/build_map.py: local map + anonymized --public map)
+#
+# map/build_map.py is the only map builder. It runs last so the map always carries
+# the Phase 2 SAR detections and the Phase 3/4 outputs from this run.
 #
 # Usage:
 #   ./run_daily.sh                 # everything
 #   ./run_daily.sh --no-sync       # skip the download, re-run on local data
-#   ./run_daily.sh --no-sar        # skip the Sentinel downloads (steps 5 and the optical part of 8)
-#   ./run_daily.sh --phase1-only   # old behaviour: stop after step 4
+#   ./run_daily.sh --no-sar        # skip the Sentinel downloads (step 4 and the optical part of 7)
+#   ./run_daily.sh --phase1-only   # steps 1-3, then the maps (Phase 1 layers only)
 #
-# Steps 5 and 8 need Copernicus keys (see .env.example). They are read from
+# Steps 4 and 7 need Copernicus keys (see .env.example). They are read from
 # ~/.config/drk-vssl/cdse.env, outside the repo (override with CDSE_ENV=/path);
 # a git-ignored ./.env in the repo is used only if that file is missing. Without keys they
-# are skipped and the Phase 5 map is built without the SAR / review layers.
-# A failed Sentinel download (step 5, optical part of 8) only warns, so the map is
+# are skipped and the maps are built without new SAR / review layers.
+# A failed Sentinel download (step 4, optical part of 7) only warns, so the maps are
 # still built; any other failed step stops the run.
 #
 # Environment overrides:
@@ -45,17 +47,17 @@ SAR_OUT="./outputs/sar"
 OSM_ANCHOR_RAW="./data/osm_anchorages_raw.json"
 COAST_MASK="./masks/osm_coast_ports.geojson"
 REVIEW_DB="./outputs/review_queue/review_queue.sqlite"
-MAP1_PATH="./outputs/opl_map_phase1.html"
-MAP5_PATH="./outputs/map_phase5/osint_map_phase5.html"
+MAP_LOCAL="./outputs/opl_map_phase1.html"
+MAP_PUBLIC="./outputs/opl_map_public.html"
 SAR_CENTER="${SAR_CENTER:-1.85 104.75}"
-TOTAL=9
+TOTAL=8
 
 DO_SYNC=1
 DO_SAR=1
 PHASE1_ONLY=0
 
 usage() {
-  sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 for arg in "$@"; do
@@ -103,8 +105,8 @@ if ! "$PY" -c "import duckdb, h3, pandas, pyarrow" >/dev/null 2>&1; then
   echo "Missing Python packages. Run:  $PY -m pip install -r requirements.txt" >&2
   exit 1
 fi
-if [ "$PHASE1_ONLY" -eq 0 ] && ! "$PY" -c "import shapely, pyproj, numpy, folium" >/dev/null 2>&1; then
-  echo "Missing Python packages for Phases 3-5. Run:  $PY -m pip install -r requirements.txt" >&2
+if [ "$PHASE1_ONLY" -eq 0 ] && ! "$PY" -c "import shapely, pyproj, numpy" >/dev/null 2>&1; then
+  echo "Missing Python packages for Phases 3-4. Run:  $PY -m pip install -r requirements.txt" >&2
   echo "(or run with --phase1-only)" >&2
   exit 1
 fi
@@ -142,14 +144,6 @@ CURRENT_STEP=3
 step 3 "Detecting dark gaps (detect_gaps_phase1.py)"
 "$PY" detect_gaps_phase1.py
 
-CURRENT_STEP=4
-step 4 "Building Phase 1 map (map/build_map.py)"
-"$PY" map/build_map.py
-if [ ! -f "$MAP1_PATH" ]; then
-  echo "Map file not found at $MAP1_PATH" >&2
-  exit 1
-fi
-
 SAR_STATUS="not run"
 P4_STATUS="not run"
 
@@ -157,9 +151,9 @@ if [ "$PHASE1_ONLY" -eq 0 ]; then
 
 # ---------------------------------------------------------------- Phase 2 --
 # Every sub-step here can fail on the network. Warn and move on so the
-# Phase 3-5 outputs are still built from what is already on disk.
-CURRENT_STEP=5
-step 5 "Phase 2 SAR: fetch Sentinel-1 crops, detect, match to AIS"
+# Phase 3-4 outputs and the maps are still built from what is already on disk.
+CURRENT_STEP=4
+step 4 "Phase 2 SAR: fetch Sentinel-1 crops, detect, match to AIS"
 sar_phase() {
   if [ "$DO_SAR" -eq 0 ]; then
     echo "    Skipped (--no-sar)."; SAR_STATUS="skipped (--no-sar)"; return 0
@@ -228,8 +222,8 @@ sar_phase() {
 sar_phase
 
 # ---------------------------------------------------------------- Phase 3 --
-CURRENT_STEP=6
-step 6 "Phase 3-1 anchorages (build_anchorages_phase3.py)"
+CURRENT_STEP=5
+step 5 "Phase 3-1 anchorages (build_anchorages_phase3.py)"
 if [ -f "$OSM_ANCHOR_RAW" ]; then
   "$PY" build_anchorages_phase3.py --osm-file "$OSM_ANCHOR_RAW"
 else
@@ -238,13 +232,13 @@ else
   "$PY" build_anchorages_phase3.py --fetch-osm --save-osm-raw "$OSM_ANCHOR_RAW"
 fi
 
-CURRENT_STEP=7
-step 7 "Phase 3-2 AIS analytics (ais_analytics_phase3.py)"
+CURRENT_STEP=6
+step 6 "Phase 3-2 AIS analytics (ais_analytics_phase3.py)"
 "$PY" ais_analytics_phase3.py
 
 # ---------------------------------------------------------------- Phase 4 --
-CURRENT_STEP=8
-step 8 "Phase 4 review queue + optical check"
+CURRENT_STEP=7
+step 7 "Phase 4 review queue + optical check"
 set -- "$SAR_OUT"/matched_*.parquet
 if [ -f "$1" ]; then
   "$PY" review_queue_phase4.py --ingest
@@ -262,16 +256,20 @@ else
   P4_STATUS="skipped (no SAR matches)"
 fi
 
-# ---------------------------------------------------------------- Phase 5 --
-CURRENT_STEP=9
-step 9 "Phase 5 map (build_osint_map_phase5.py)"
-"$PY" build_osint_map_phase5.py
-if [ ! -f "$MAP5_PATH" ]; then
-  echo "Map file not found at $MAP5_PATH" >&2
-  exit 1
-fi
-
 fi  # PHASE1_ONLY
+
+# ------------------------------------------------------------------- Maps --
+# Always the final step, so every layer the run produced is on the map.
+CURRENT_STEP=$TOTAL
+step "$TOTAL" "Building maps (map/build_map.py): local + anonymized public"
+"$PY" map/build_map.py
+"$PY" map/build_map.py --public
+for m in "$MAP_LOCAL" "$MAP_PUBLIC"; do
+  if [ ! -f "$m" ]; then
+    echo "Map file not found at $m" >&2
+    exit 1
+  fi
+done
 
 CURRENT_STEP=0
 ELAPSED=$((SECONDS - START))
@@ -284,9 +282,9 @@ if [ -f ./outputs/dark_events_phase1.csv ]; then
   GAPS=$(($(wc -l < ./outputs/dark_events_phase1.csv) - 1))
   echo "    Gaps:     $GAPS rows in ./outputs/dark_events_phase1.csv"
 fi
-echo "    Map P1:   $SCRIPT_DIR/outputs/opl_map_phase1.html"
 if [ "$PHASE1_ONLY" -eq 0 ]; then
   echo "    SAR:      $SAR_STATUS"
   echo "    Review:   $P4_STATUS"
-  echo "    Map P5:   $SCRIPT_DIR/outputs/map_phase5/osint_map_phase5.html"
 fi
+echo "    Map:      $SCRIPT_DIR/outputs/opl_map_phase1.html   (local only: real MMSIs, never share)"
+echo "    Public:   $SCRIPT_DIR/outputs/opl_map_public.html   (anonymized, no live positions)"
