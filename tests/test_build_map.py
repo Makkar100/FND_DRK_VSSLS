@@ -190,3 +190,123 @@ def test_cli_main(project, capsys):
     assert build_map.main(["--base-dir", str(project), "--out", str(project / "m.html")]) == 0
     assert (project / "m.html").exists()
     assert "Watch circles:  1" in capsys.readouterr().out
+
+
+def test_place_labels_in_local_and_public(project, monkeypatch):
+    monkeypatch.setenv("DRK_PUBLIC_SALT", "test-salt")
+    local = build_map.build(project)["payload"]["places"]
+    public = build_map.build(project, public=True)["payload"]["places"]
+    names = {p["name"] for p in local}
+    assert {"Singapore", "SINGAPORE STRAIT", "Bintan"} <= names
+    assert local == public and all(p["tier"] in (1, 2, 3) for p in local)
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32  # stand-in chip bytes; the builder never decodes them
+
+
+@pytest.fixture()
+def chip_project(project: Path) -> Path:
+    """The base project plus a Phase 4 optical check with a chip, a SAR scene stem, and a sighting link."""
+    out = project / "outputs"
+    # The builder takes the SAR scene stem from the file name; real stems carry the crop centre.
+    sar = out / "sar" / "matched_s1_test.parquet"
+    sar.rename(sar.with_name("matched_s1_S1A_20261128T104500_2.200000_105.200000.parquet"))
+    opt = out / "review_queue" / "optical"
+    opt.mkdir(parents=True)
+    (opt / "T0001_s2.png").write_bytes(PNG)
+    (opt / "T0001_s2.meta.json").write_text(json.dumps({"scene_ts_utc": "2026-11-27T03:15:00Z"}))
+    con = sqlite3.connect(out / "review_queue" / "review_queue.sqlite")
+    con.execute("CREATE TABLE optical_checks (id INTEGER PRIMARY KEY AUTOINCREMENT, target_id TEXT, "
+                "optical_status TEXT, scene_ts_utc TEXT, cloud_cover_pct REAL, chip_path TEXT)")
+    con.execute("INSERT INTO optical_checks (target_id, optical_status, scene_ts_utc, cloud_cover_pct, chip_path) "
+                "VALUES ('T0001', 'CLEAR', '2026-11-27T03:15:00Z', 4.2, '/elsewhere/T0001_s2.png')")
+    con.execute("INSERT INTO target_sightings (target_id, pass_ts_utc, stem, detection_id) VALUES "
+                "('T0001', '2026-11-28T10:45:00Z', 'S1A_20261128T104500_2.200000_105.200000', 'd2')")
+    con.commit()
+    con.close()
+    return project
+
+
+def test_chip_relative_path_and_sar_link(chip_project):
+    res = build_map.build(chip_project)
+    data = _payload_from_html(res["path"])
+    t = data["targets"][0]
+    assert t["chip_src"] == "review_queue/optical/T0001_s2.png"  # relative to outputs/opl_map_phase1.html
+    assert t["chip_cloud_pct"] == 4.2 and t["chip_scene_ts_utc"] == "2026-11-27T03:15:00Z"
+    assert "chip_file" not in t and data["chips"] == 1
+    sar = {s["detection_id"]: s for s in data["sar"]}
+    assert sar["d2"]["target_id"] == "T0001" and "target_id" not in sar["d1"]
+    assert "S1A_20261128T104500" in sar["d2"]["stem"]  # local map keeps the stem
+    assert data["ui"] == {"embed": False, "standalone": False}
+
+
+def test_standalone_embeds_chip_as_base64(chip_project):
+    data = build_map.build(chip_project, standalone=True)["payload"]
+    src = data["targets"][0]["chip_src"]
+    assert src.startswith("data:image/png;base64,") and data["ui"]["standalone"] is True
+
+
+def test_public_strips_stem_and_chip_fields(chip_project, monkeypatch):
+    monkeypatch.setenv("DRK_PUBLIC_SALT", "test-salt")
+    res = build_map.build(chip_project, public=True, standalone=True)
+    html = res["path"].read_text(encoding="utf-8")
+    data = _payload_from_html(res["path"])
+    assert "S1A_20261128T104500" not in html and "T0001_s2" not in html and "base64," not in html
+    for s in data["sar"]:
+        assert "stem" not in s
+    for k in data["targets"][0]:
+        assert not k.startswith("chip_"), k
+    assert data["chips"] == 0
+
+
+def test_embed_flag_and_default_name(project, monkeypatch):
+    monkeypatch.setenv("DRK_PUBLIC_SALT", "test-salt")
+    res = build_map.build(project, public=True, embed=True)
+    assert res["path"] == project / "outputs" / "opl_map_public_embed.html"
+    assert res["payload"]["ui"]["embed"] is True
+    assert build_map.main(["--base-dir", str(project), "--embed", "--out", str(project / "e.html")]) == 0
+    assert _payload_from_html(project / "e.html")["ui"]["embed"] is True
+
+
+def _write_s1_crop(project: Path, stem: str = "s1_test") -> Path:
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_bounds
+    d = project / "data" / "sar" / "2026-11-28"
+    d.mkdir(parents=True, exist_ok=True)
+    tif = d / f"{stem}.tif"
+    dn = (np.random.default_rng(0).random((2, 20, 20)) * 30000).astype("uint16")
+    dn[1, 5, 5] = 60000  # one bright hull
+    with rasterio.open(tif, "w", driver="GTiff", width=20, height=20, count=2, dtype="uint16", crs="EPSG:4326",
+                       transform=from_bounds(104.69, 1.79, 104.71, 1.81, 20, 20)) as w:
+        w.write(dn)
+    (d / f"{stem}.meta.json").write_text(json.dumps({"bands": ["VH", "VV"], "platform": "sentinel-1a",
+        "acquisition_utc": "2026-11-28T10:45:00Z", "crop_size_m": 2000.0,
+        "encoding": {"db_min": -50.0, "db_max": 20.0, "nodata_dn": 0}}))
+    return tif
+
+
+def test_sar_scene_quicklook_local_and_standalone(project):
+    _write_s1_crop(project)
+    data = build_map.build(project)["payload"]
+    assert len(data["scenes"]) == 1 and data["scene_imgs"] == 1
+    sc = data["scenes"][0]
+    assert sc["src"] == "sar/quicklook/s1_test_quicklook.png" and sc["n_det"] == 2 and sc["band"] == "VV"
+    assert sc["bounds"] == [[pytest.approx(1.79), pytest.approx(104.69)], [pytest.approx(1.81), pytest.approx(104.71)]]
+    png = project / "outputs" / sc["src"]
+    assert png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    solo = build_map.build(project, standalone=True)["payload"]["scenes"][0]
+    assert solo["src"].startswith("data:image/png;base64,") and "file" not in solo
+
+
+def test_public_map_has_no_sar_scenes(project, monkeypatch):
+    monkeypatch.setenv("DRK_PUBLIC_SALT", "test-salt")
+    _write_s1_crop(project)
+    res = build_map.build(project, public=True, standalone=True)
+    assert res["payload"]["scenes"] == [] and res["payload"]["scene_imgs"] == 0
+    assert "quicklook" not in res["path"].read_text(encoding="utf-8").split("window.DRK_DATA = ", 1)[1].split(";</script>")[0]
+
+
+def test_missing_crop_marks_scene_missing(project):
+    sc = build_map.build(project)["payload"]["scenes"]
+    assert len(sc) == 1 and sc[0]["missing"] is True and "src" not in sc[0]

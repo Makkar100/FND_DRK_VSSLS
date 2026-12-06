@@ -10,31 +10,45 @@ Reads (relative to the project root, every input optional; missing ones are skip
     outputs/ais_phase3/events_phase3.geojson           COVERED_AIS_GAP / LOITERING / PROXIMITY ...
     outputs/sar/matched_*.parquet                      SAR detections (MATCHED_AIS / UNMATCHED_SAR_TARGET)
     outputs/review_queue/review_queue.sqlite           PERSISTENT_UNVERIFIED_TARGET watch circles (read-only)
+    outputs/review_queue/optical/*.png (+ .meta.json)  Phase 4 Sentinel-2 chips, shown in the inspector
+    data/sar/*/s1_*.tif (+ .meta.json)                 Phase 2 Sentinel-1 crops: rendered once to PNG quicklooks
+                                                       (outputs/sar/quicklook/) for the SAR SCENES layer + inspector
     masks/anchorages_phase3.geojson (else masks/anchorages.geojson), masks/manual_infra_mask.geojson
+    map/assets/places.json                             static place-name reference layer (public geography)
 
 Writes:
     outputs/opl_map_phase1.html     local map (real MMSIs and names; never share)
     outputs/opl_map_public.html     with --public: anonymized demo, no live vessel positions or tracks
+    ..._embed.html                  with --embed: same map, minimal chrome for an iframe (amrit.co)
 
-The HTML is standalone; it needs internet only for the Leaflet library (unpkg) and base-map tiles (Esri).
+This is the project's single map builder; run_daily.sh runs it as the final step (local, then --public),
+so the map always carries that run's Phase 2 SAR and Phase 3/4 outputs.
+The HTML needs internet only for the Leaflet library (unpkg) and base-map tiles (Esri). S2 chips and S1 quicklooks are
+linked by relative path (keep the outputs/ folder together), or embedded as base64 with --standalone.
+--public never carries chips, SAR scenes, file paths or SAR scene stems (they give the exact crop centre).
 Needs: pandas, pyarrow, h3, duckdb (no folium).
 Labels are the pipeline's observable telemetry labels, shown unchanged.
 
 Usage:
     python3 map/build_map.py                 # local map
     python3 map/build_map.py --public        # anonymized public demo
+    python3 map/build_map.py --public --embed   # iframe build for amrit.co (collapsed panels)
+    python3 map/build_map.py --standalone    # one self-contained file: S2 chips + S1 quicklooks embedded as base64
     python3 map/build_map.py --base-dir DIR  # another project folder
 """
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import math
 import os
 import secrets
 import sqlite3
+import struct
 import sys
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -66,7 +80,9 @@ SHIP_TYPES_DECADE = {2: "Wing in ground", 4: "High-speed craft", 6: "Passenger",
 ID_FIELDS = ("mmsi", "matched_mmsi", "mmsi_a", "mmsi_b")
 NAME_FIELDS = ("vessel_name", "ais_vessel_name", "imo", "callsign", "call_sign", "destination", "flag_mid")
 PATH_FIELDS = ("chip_path", "s1_sar_chip_paths_json", "s2_optical_chip_path", "evidence_bundle_path",
-               "input_tif", "source_scene_id")
+               "input_tif", "source_scene_id",
+               "stem",  # SAR scene stem: names the exact crop centre (lat/lon to 4 dp)
+               "chip_src", "chip_file", "chip_name", "chip_scene_ts_utc", "chip_cloud_pct")
 
 
 # --------------------------------------------------------------------------- #
@@ -85,6 +101,9 @@ class Paths:
         self.events3 = out / "ais_phase3" / "events_phase3.geojson"
         self.sar_dir = out / "sar"
         self.queue = out / "review_queue" / "review_queue.sqlite"
+        self.optical = out / "review_queue" / "optical"
+        self.sar_crops = self.base / "data" / "sar"          # Phase 2 Sentinel-1 GeoTIFF crops (local only)
+        self.quicklook = out / "sar" / "quicklook"           # map-only PNG renders of those crops
         masks = self.base / "masks"
         self.anch3 = masks / "anchorages_phase3.geojson"
         self.anch1 = masks / "anchorages.geojson"
@@ -261,12 +280,15 @@ def load_sar(p: Paths) -> list[dict]:
         frames.append(df)
     if not frames:
         return []
+    links = load_sightings(p)
     out = []
     for r in _records(pd.concat(frames, ignore_index=True)):
         try:
             r["caveats"] = json.loads(r.pop("caveats_json") or "[]")
         except (TypeError, ValueError):
             r["caveats"] = []
+        if r.get("detection_id") in links:
+            r["target_id"] = links[r["detection_id"]]
         out.append(r)
     return out
 
@@ -285,13 +307,159 @@ def load_targets(p: Paths) -> list[dict]:
         meta_cols = (", m.hits_in_last_window, m.window_passes, m.covering_passes, m.confidence, "
                      "m.coverage_verified, m.mean_aspect_ratio, m.trigger_pass_ts") if join else ""
         rows = [dict(r) for r in con.execute(f"SELECT q.*{meta_cols} FROM review_queue q {join} ORDER BY q.target_id")]
+        optical = {}
+        if "optical_checks" in tables:
+            for r in con.execute("SELECT * FROM optical_checks ORDER BY id"):
+                optical[r["target_id"]] = dict(r)  # latest check wins
     finally:
         con.close()
+    out = []
     for r in rows:
         r["label"] = "PERSISTENT_UNVERIFIED_TARGET"
         if r.get("coverage_verified") is not None:
             r["coverage_verified"] = bool(r["coverage_verified"])
-    return [_clean(r) for r in rows]
+        r = _clean(r)
+        r.update(chip_info(p, r, optical.get(r["target_id"], {})))
+        out.append(r)
+    return out
+
+
+def load_sightings(p: Paths) -> dict:
+    """detection_id -> target_id from the review queue (read-only), so a SAR detection can show its target's chip."""
+    if not p.queue.exists():
+        return {}
+    con = sqlite3.connect(f"file:{p.queue.as_posix()}?mode=ro", uri=True)
+    try:
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "target_sightings" not in tables:
+            return {}
+        return {d: t for t, d in con.execute(
+            "SELECT target_id, detection_id FROM target_sightings WHERE detection_id IS NOT NULL")}
+    finally:
+        con.close()
+
+
+def chip_info(p: Paths, target: dict, check: dict) -> dict:
+    """Locate a target's Sentinel-2 chip on this machine and read its scene time / cloud cover."""
+    raw = target.get("s2_optical_chip_path") or check.get("chip_path")
+    if not raw:
+        return {}
+    cands = [Path(raw), p.optical / Path(raw).name, p.base / raw]
+    chip = next((c for c in cands if c.is_file()), None)
+    if chip is None:
+        return {"chip_missing": True}
+    meta = {}
+    mp = chip.with_suffix(".meta.json")
+    if mp.is_file():
+        try:
+            meta = json.loads(mp.read_text(encoding="utf-8"))
+        except ValueError:
+            meta = {}
+    return {"chip_file": str(chip), "chip_name": chip.name,
+            "chip_scene_ts_utc": _clean(check.get("scene_ts_utc") or meta.get("scene_ts_utc")),
+            "chip_cloud_pct": _clean(check.get("cloud_cover_pct", meta.get("cloud_cover_pct")))}
+
+
+def resolve_chips(payload: dict, out_path: Path, standalone: bool) -> int:
+    """Turn chip_file into an <img> src: base64 data URI (--standalone) or a path relative to the HTML."""
+    n = 0
+    for t in payload["targets"]:
+        f = t.pop("chip_file", None)
+        if not f:
+            continue
+        chip = Path(f)
+        if standalone:
+            t["chip_src"] = "data:image/png;base64," + base64.b64encode(chip.read_bytes()).decode("ascii")
+        else:
+            t["chip_src"] = Path(os.path.relpath(chip.resolve(), out_path.resolve().parent)).as_posix()
+        n += 1
+    return n
+
+
+def _png_gray_alpha(gray, alpha) -> bytes:
+    """Minimal PNG writer (8-bit grey + alpha) so the map needs no imaging library beyond rasterio."""
+    import numpy as np
+    h, w = gray.shape
+    px = np.dstack([gray, alpha]).astype("uint8").reshape(h, w * 2)
+    raw = b"".join(b"\x00" + row.tobytes() for row in px)
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 4, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
+def render_quicklook(tif: Path, png: Path) -> dict | None:
+    """Sentinel-1 crop -> greyscale PNG of VV sigma0 dB (25-99.9 % stretch). Display only; no detection logic."""
+    try:
+        import numpy as np
+        import rasterio
+    except ImportError:
+        return None
+    meta = {}
+    mp = tif.with_suffix(".meta.json")
+    if mp.is_file():
+        try:
+            meta = json.loads(mp.read_text(encoding="utf-8"))
+        except ValueError:
+            meta = {}
+    enc = meta.get("encoding") or {}
+    lo, hi, nodata = float(enc.get("db_min", -50.0)), float(enc.get("db_max", 20.0)), enc.get("nodata_dn", 0)
+    bands = [b.upper() for b in (meta.get("bands") or [])]
+    with rasterio.open(tif) as r:
+        if str(r.crs).upper() != "EPSG:4326":
+            return None
+        bi = bands.index("VV") + 1 if "VV" in bands else r.count
+        dn = r.read(bi).astype("float64")
+        b = r.bounds
+    valid = dn != (nodata if nodata is not None else -1)
+    if not valid.any():
+        return None
+    db = lo + dn / 65535.0 * (hi - lo)
+    p2, p99 = np.percentile(db[valid], [25, 99.9])  # dark sea, bright hulls
+    g = np.clip((db - p2) / max(p99 - p2, 1e-6), 0, 1) * 255
+    if not png.exists() or png.stat().st_mtime < tif.stat().st_mtime:
+        png.parent.mkdir(parents=True, exist_ok=True)
+        # DN 0 inside a crop is sub -50 dB (calm slick), so it renders black, not transparent.
+        png.write_bytes(_png_gray_alpha(np.where(valid, g, 0), np.full(g.shape, 255)))
+    return {"bounds": [[b.bottom, b.left], [b.top, b.right]], "band": "VV" if "VV" in bands else f"band {bi}",
+            "platform": meta.get("platform"), "acquisition_utc": meta.get("acquisition_utc"),
+            "crop_size_m": meta.get("crop_size_m"), "db_range": [round(float(p2), 1), round(float(p99), 1)]}
+
+
+def load_scenes(p: Paths, sar: list[dict]) -> list[dict]:
+    """One entry per Phase 2 crop that has detections: bounds + PNG quicklook for the SAR SCENES layer."""
+    out = {}
+    for d in sar:
+        stem = d.get("stem")
+        if not stem or stem in out:
+            if stem in out:
+                out[stem]["n_det"] += 1
+            continue
+        cands = [p.base / d["chip_path"]] if d.get("chip_path") else []
+        cands += sorted(p.sar_crops.glob(f"*/{stem}.tif")) if p.sar_crops.is_dir() else []
+        tif = next((c for c in cands if c.is_file()), None)
+        info = render_quicklook(tif, p.quicklook / f"{stem}_quicklook.png") if tif else None
+        out[stem] = {"stem": stem, "pass_ts_utc": d.get("pass_ts_utc"), "orbit_direction": d.get("orbit_direction"),
+                     "n_det": 1, "missing": info is None}
+        if info:
+            out[stem].update(info, file=str(p.quicklook / f"{stem}_quicklook.png"))
+    return list(out.values())
+
+
+def resolve_scenes(payload: dict, out_path: Path, standalone: bool) -> int:
+    n = 0
+    for sc in payload.get("scenes") or []:
+        f = sc.pop("file", None)
+        if not f:
+            continue
+        png = Path(f)
+        if standalone:
+            sc["src"] = "data:image/png;base64," + base64.b64encode(png.read_bytes()).decode("ascii")
+        else:
+            sc["src"] = Path(os.path.relpath(png.resolve(), out_path.resolve().parent)).as_posix()
+        n += 1
+    return n
 
 
 def load_zones(p: Paths) -> dict:
@@ -310,6 +478,21 @@ def load_zones(p: Paths) -> dict:
             props.setdefault("name", "Verified unlisted infrastructure")
             feats.append({"type": "Feature", "geometry": f.get("geometry"), "properties": _clean(props)})
     return {"type": "FeatureCollection", "source": src.name if src else None, "features": feats}
+
+
+def load_places() -> list[dict]:
+    """Static place-name labels (seas, straits, islands, towns). Public geography, kept in public mode too."""
+    src = ASSETS_DIR / "places.json"
+    if not src.exists():
+        return []
+    out = []
+    for r in json.loads(src.read_text(encoding="utf-8")).get("places", []):
+        try:
+            out.append({"name": str(r["name"]), "kind": str(r.get("kind", "town")), "tier": int(r.get("tier", 2)),
+                        "lat": float(r["lat"]), "lon": float(r["lon"])})
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
 
 
 def load_health(p: Paths) -> dict | None:
@@ -397,7 +580,8 @@ def anonymize(payload: dict, salt: str) -> dict:
     pub["gaps1"] = gaps
     pub["events3"] = [scrub(e) for e in payload["events3"]]
     pub["sar"] = [scrub(s) for s in payload["sar"]]
-    pub["targets"] = [scrub(t) for t in payload["targets"]]
+    pub["targets"] = [scrub(t) for t in payload["targets"]]  # scrub drops every chip_* field
+    pub["scenes"] = []  # crop bounds give the exact crop centre, and the stem names it
     if pub.get("health"):
         pub["health"] = {k: v for k, v in pub["health"].items() if k != "disconnects"}
     pub["public"] = True
@@ -409,6 +593,7 @@ def anonymize(payload: dict, salt: str) -> dict:
 # --------------------------------------------------------------------------- #
 def build_payload(p: Paths) -> dict:
     vessels = load_vessels(p)
+    sar = load_sar(p)
     return {
         "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "aoi": {"sw": list(AOI_SW), "ne": list(AOI_NE)},
@@ -418,10 +603,12 @@ def build_payload(p: Paths) -> dict:
         "coverage": load_coverage(p),
         "gaps1": load_gaps1(p),
         "events3": load_events3(p),
-        "sar": load_sar(p),
+        "sar": sar,
+        "scenes": load_scenes(p, sar),
         "targets": load_targets(p),
         "zones": load_zones(p),
         "health": load_health(p),
+        "places": load_places(),
     }
 
 
@@ -477,12 +664,21 @@ def render_html(payload: dict, out_path: Path) -> Path:
     return out_path
 
 
-def build(base_dir: Path = DEFAULT_BASE_DIR, out_path: Path | None = None, public: bool = False) -> dict:
+def default_out(p: Paths, public: bool, embed: bool) -> Path:
+    out = p.out_public if public else p.out_local
+    return out.with_name(out.stem + "_embed.html") if embed else out
+
+
+def build(base_dir: Path = DEFAULT_BASE_DIR, out_path: Path | None = None, public: bool = False,
+          embed: bool = False, standalone: bool = False) -> dict:
     p = Paths(base_dir)
     payload = build_payload(p)
     if public:
         payload = anonymize(payload, public_salt())
-    out = Path(out_path) if out_path else (p.out_public if public else p.out_local)
+    out = Path(out_path) if out_path else default_out(p, public, embed)
+    payload["chips"] = resolve_chips(payload, out, standalone)
+    payload["scene_imgs"] = resolve_scenes(payload, out, standalone)
+    payload["ui"] = {"embed": bool(embed), "standalone": bool(standalone)}
     render_html(payload, out)
     return {"path": out, "payload": payload}
 
@@ -497,9 +693,11 @@ def summary(payload: dict) -> list[str]:
         f"Zones:          {len(payload['zones']['features'])} (from {payload['zones'].get('source')})",
         f"Phase 1 gaps:   {len(payload['gaps1'])}",
         f"Phase 3 events: {len(payload['events3'])}",
-        f"SAR detections: {len(payload['sar'])}",
-        f"Watch circles:  {len(payload['targets'])}",
+        f"SAR detections: {len(payload['sar'])} ({payload.get('scene_imgs', 0)} of "
+        f"{len(payload.get('scenes') or [])} Sentinel-1 scenes rendered)",
+        f"Watch circles:  {len(payload['targets'])} ({payload.get('chips', 0)} with a Sentinel-2 chip)",
         f"Integrity:      {'yes' if payload['health'] else 'no collector_health data'}",
+        f"Place labels:   {len(payload.get('places') or [])}",
     ]
     if v and known == 0:
         lines.append("WARNING: no vessel has a length from ais_static; the >= 120 m styling cannot apply.")
@@ -512,8 +710,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, default=None, help="output HTML path")
     ap.add_argument("--public", action="store_true",
                     help="anonymized public demo: hashed vessel IDs, no names, no live positions or tracks")
+    ap.add_argument("--embed", action="store_true",
+                    help="minimal chrome for an iframe (amrit.co): HUD and dock start collapsed; writes *_embed.html")
+    ap.add_argument("--standalone", action="store_true",
+                    help="embed Sentinel-2 chips and Sentinel-1 quicklooks as base64 so the HTML is one self-contained file")
     args = ap.parse_args(argv)
-    res = build(args.base_dir, args.out, args.public)
+    res = build(args.base_dir, args.out, args.public, args.embed, args.standalone)
     for line in summary(res["payload"]):
         print(line)
     print(f"Wrote {res['path']}")

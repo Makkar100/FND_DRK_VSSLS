@@ -1,21 +1,44 @@
-<!-- DRK VSSL operational map overlay: HUD, layer pills, inspector drawer, zoom. Filled by map.js. -->
+<!-- DRK VSSL operational map overlay: HUD (counts, filters, key), bottom dock, inspector drawer,
+     chip lightbox, zoom. Filled by map.js. -->
 <div id="drk-hud" class="drk-panel" aria-live="polite">
   <div class="drk-hud-brand">
     <span class="drk-mark"></span><span>DRK VSSL</span><span class="drk-sep">//</span><span>EASTERN OPL</span>
     <span id="drk-mode" class="drk-mode">LOCAL</span>
+    <button id="drk-hud-toggle" class="drk-hud-toggle" type="button" aria-expanded="true" title="Collapse panel">−</button>
   </div>
-  <dl class="drk-hud-grid">
-    <dt>AOI</dt><dd id="drk-aoi"></dd>
-    <dt>UTC</dt><dd id="drk-utc"></dd>
-    <dt>CUR</dt><dd id="drk-cur">--</dd>
-    <dt>LYR</dt><dd id="drk-lyr"></dd>
-    <dt>RUN</dt><dd id="drk-run"></dd>
-  </dl>
-  <button id="drk-key-toggle" class="drk-link" type="button" aria-expanded="false">KEY ▸</button>
-  <div id="drk-key" hidden></div>
+  <div id="drk-hud-mini" class="drk-hud-mini"></div>
+  <div class="drk-hud-body">
+    <div id="drk-banner" class="drk-hud-banner" hidden>PUBLIC DEMO · ANONYMIZED · AGGREGATE OUTPUTS ONLY · NO RAW AIS</div>
+    <dl class="drk-hud-grid">
+      <dt>UTC</dt><dd id="drk-utc"></dd>
+      <dt>CUR</dt><dd id="drk-cur">--</dd>
+      <dt>VIEW</dt><dd id="drk-view"></dd>
+      <dt>RUN</dt><dd id="drk-run"></dd>
+    </dl>
+    <div class="drk-hud-sec">
+      <span>ACTIVE LAYERS</span><span id="drk-lyr" class="drk-hud-sum"></span>
+    </div>
+    <table id="drk-counts" class="drk-counts">
+      <thead><tr><th></th><th>IN VIEW</th><th>TOTAL</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <div class="drk-hud-links">
+      <button id="drk-filter-toggle" class="drk-link" type="button" aria-expanded="false" aria-controls="drk-filters">FILTERS ▸</button>
+      <button id="drk-key-toggle" class="drk-link" type="button" aria-expanded="false" aria-controls="drk-key">KEY ▸</button>
+    </div>
+    <div id="drk-filters" class="drk-filters" hidden></div>
+    <div id="drk-key" hidden></div>
+  </div>
 </div>
 
-<nav id="drk-pills" class="drk-panel" aria-label="Layers"></nav>
+<div id="drk-dock" class="drk-panel">
+  <button id="drk-dock-toggle" class="drk-dock-toggle" type="button" aria-expanded="true">▾</button>
+  <div id="drk-base" class="drk-seg" role="group" aria-label="Base map"></div>
+  <span class="drk-div" aria-hidden="true"></span>
+  <nav id="drk-pills" aria-label="Layers"></nav>
+  <span class="drk-div" aria-hidden="true"></span>
+  <div id="drk-tools" role="group" aria-label="Tools"></div>
+</div>
 
 <div id="drk-zoom" class="drk-panel" role="group" aria-label="Zoom">
   <button type="button" data-zoom="in" title="Zoom in">+</button>
@@ -33,4 +56,9 @@
   <div id="drk-drawer-body"></div>
 </aside>
 
-<div id="drk-banner" hidden>PUBLIC DEMO // ANONYMIZED · AGGREGATE OUTPUTS ONLY · NO RAW AIS</div>
+<div id="drk-lightbox" class="drk-lightbox" role="dialog" aria-modal="true" aria-label="Sentinel-2 chip" hidden>
+  <figure>
+    <img id="drk-lightbox-img" alt="Sentinel-2 chip, full size">
+    <figcaption><span id="drk-lightbox-cap"></span><button type="button" id="drk-lightbox-close" class="drk-link">CLOSE ✕</button></figcaption>
+  </figure>
+</div>
