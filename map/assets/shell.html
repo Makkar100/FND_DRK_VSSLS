@@ -8,6 +8,12 @@
   </div>
   <div id="drk-hud-mini" class="drk-hud-mini"></div>
   <div class="drk-hud-body">
+    <div id="drk-search" class="drk-search" role="search" hidden>
+      <input id="drk-search-in" type="search" autocomplete="off" spellcheck="false"
+             placeholder="Find vessel: MMSI, IMO, name, call sign" aria-label="Find vessel by MMSI, IMO, name or call sign"
+             aria-controls="drk-search-res">
+      <div id="drk-search-res" class="drk-search-res" role="listbox" hidden></div>
+    </div>
     <div id="drk-banner" class="drk-hud-banner" hidden>PUBLIC DEMO · ANONYMIZED · AGGREGATE OUTPUTS ONLY · NO RAW AIS</div>
     <dl class="drk-hud-grid">
       <dt>UTC</dt><dd id="drk-utc"></dd>

@@ -383,3 +383,23 @@ body.drk-embed .leaflet-bottom.leaflet-left .leaflet-control-scale { display: no
   border-radius: 50%; box-shadow: 0 0 0 1px rgba(0, 0, 0, .65); pointer-events: none; }
 .drk-pin.is-dim { width: 8px; height: 8px; margin: -4px 0 0 -4px; opacity: .55; }
 .leaflet-drk-scenes-pane img.leaflet-image-layer { image-rendering: pixelated; }
+
+/* vessel search (local map only) */
+.drk-search { position: relative; margin: 0 0 8px; }
+.drk-search input { width: 100%; box-sizing: border-box; padding: 5px 8px; font: 11px var(--mono, ui-monospace, monospace);
+  color: var(--text-hi); background: var(--panel-solid); border: 1px solid var(--line-strong); border-radius: 3px; outline: none; }
+.drk-search input:focus { border-color: var(--cyan); }
+.drk-search input::placeholder { color: var(--muted); }
+.drk-search-res { position: absolute; left: 0; right: 0; top: calc(100% + 2px); z-index: 5; max-height: 300px; overflow-y: auto;
+  background: var(--panel-solid); border: 1px solid var(--line-strong); border-radius: 3px; box-shadow: var(--shadow); }
+.drk-s-hit { display: block; width: 100%; text-align: left; padding: 5px 8px; background: none; border: 0;
+  border-bottom: 1px solid var(--line); color: var(--text-hi); cursor: pointer; font: inherit; }
+.drk-s-hit:hover, .drk-s-hit.is-act { background: var(--line); }
+.drk-s-hit b { font-weight: 600; }
+.drk-s-hit .m { display: block; color: var(--muted); font-size: 10px; margin-top: 1px; }
+.drk-s-flag { font-size: 8.5px; letter-spacing: 0.1em; color: var(--amber); border: 1px solid var(--amber); border-radius: 2px; padding: 0 3px; }
+.drk-s-more { padding: 5px 8px; color: var(--muted); font-size: 10px; }
+.drk-pulse-icon { pointer-events: none; }
+.drk-pulse { position: absolute; left: -18px; top: -18px; width: 36px; height: 36px; border-radius: 50%;
+  border: 2px solid var(--cyan); animation: drk-pulse 1.2s ease-out infinite; }
+@keyframes drk-pulse { from { transform: scale(0.35); opacity: 1; } to { transform: scale(1.4); opacity: 0; } }

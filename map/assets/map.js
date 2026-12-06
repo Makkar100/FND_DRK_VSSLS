@@ -241,6 +241,48 @@
   }
 
   // ------------------------------------------------------------------ boot
+  // ------------------------------------------------------------------ gap list CSV (pure, testable)
+  // The public map's download keeps only coarse, non-identifying columns: no vessel IDs (not even the
+  // hashed ones), no names, no end points, positions rounded to 0.1° (~11 km).
+  var CSV_LOCAL = ["source", "label", "mmsi", "vessel_name", "length_m", "length_class", "start_utc", "end_utc",
+    "duration_h", "lat", "lon", "end_lat", "end_lon", "start_zone", "label_reason"];
+  var CSV_PUBLIC = ["source", "label", "length_class", "start_utc", "end_utc", "duration_h", "lat_approx", "lon_approx"];
+  function gapRow(it, isPublic) {
+    var r = it.rec || {}, p1 = it.src === "phase1";
+    var h = p1 ? (isNum(r.effective_gap_minutes) ? r.effective_gap_minutes / 60 : isNum(r.gap_minutes) ? r.gap_minutes / 60 : null)
+      : (isNum(r.gap_hours) ? r.gap_hours : null);
+    var row = { source: p1 ? "phase1_dark_gap" : "phase3_gap_event", label: it.glab,
+      length_class: { ge: "ge_120m", below: "lt_120m", unknown: "unknown" }[it.len] || "unknown",
+      start_utc: r.gap_start_utc || r.start_utc || "", end_utc: r.gap_end_utc || r.end_utc || "",
+      duration_h: h === null ? "" : h.toFixed(2) };
+    if (isPublic) {
+      row.lat_approx = isNum(it.lat) ? it.lat.toFixed(1) : "";
+      row.lon_approx = isNum(it.lon) ? it.lon.toFixed(1) : "";
+    } else {
+      row.mmsi = r.mmsi; row.vessel_name = r.vessel_name; row.length_m = r.length_m;
+      row.lat = it.lat; row.lon = it.lon; row.end_lat = r.end_lat; row.end_lon = r.end_lon;
+      row.start_zone = r.start_zone; row.label_reason = r.label_reason || r.category_reason;
+    }
+    return row;
+  }
+  function csvCell(v) {
+    if (v === null || v === undefined) return "";
+    v = String(v);
+    if (/^[=+\-@\t\r]/.test(v)) v = "'" + v;            // no formula injection when opened in a spreadsheet
+    return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+  }
+  // items: gap items ({src, rec, glab, len, lat, lon}). Returns { n, text }. Rows sorted by start time.
+  function gapCsvText(items, isPublic) {
+    var cols = isPublic ? CSV_PUBLIC : CSV_LOCAL;
+    var rows = items.map(function (it) { return gapRow(it, isPublic); }).sort(function (a, b) {
+      return String(a.start_utc).localeCompare(String(b.start_utc));
+    });
+    return { n: rows.length, text: [cols.join(",")].concat(rows.map(function (r) {
+      return cols.map(function (c) { return csvCell(r[c]); }).join(",");
+    })).join("\r\n") + "\r\n" };
+  }
+  window.DRK_gapCsvText = gapCsvText;
+
   function boot() {
     var D = window.DRK_DATA, map = window[window.DRK_MAP_NAME];
     if (!D || !map || !window.L) return setTimeout(boot, 25);
@@ -613,7 +655,8 @@
       if (!isNum(v.lat) || !isNum(v.lon)) return;
       var big = v.hull_class === "ge_min_length";
       var title = v.vessel_name || "MMSI " + idOf(v.mmsi);
-      var it = { lat: v.lat, lon: v.lon, cat: big ? "big" : "traffic", day: day(v.ts_utc), len: lenClass(v.length_m, v.hull_class) };
+      var it = { lat: v.lat, lon: v.lon, cat: big ? "big" : "traffic", day: day(v.ts_utc), len: lenClass(v.length_m, v.hull_class),
+        rec: v, title: title };
       it.tip = tip(esc(title), "<b>" + (isNum(v.length_m) ? num(v.length_m, 0) + " m" : "unknown_length") + "</b> · " +
         (num(v.sog_kn, 1) || "—") + " kn" + (v.ship_type_label ? " · " + esc(v.ship_type_label) : "") + " · " + esc(ts(v.ts_utc) || ""));
       it.open = function () {
@@ -641,7 +684,7 @@
       var a = [g.start_lat, g.start_lon], hasEnd = isNum(g.end_lat) && isNum(g.end_lon), b = hasEnd ? [g.end_lat, g.end_lon] : null;
       var who = vname(g) || "MMSI " + idOf(g.mmsi);
       var it = { lat: a[0], lon: a[1], cat: cand ? "cand" : "drift", day: day(g.gap_start_utc), len: lenClass(g.length_m, g.hull_class),
-        glab: g.gap_category || "uncategorised" };
+        glab: g.gap_category || "uncategorised", src: "phase1", rec: g };
       it.tip = tip(esc(who), "Phase 1 gap · <b>" + (num(g.effective_gap_minutes, 0) || "—") + " min</b> · " + esc(g.gap_category || "") +
         " · " + esc(ts(g.gap_start_utc) || ""));
       it.open = function () {
@@ -688,7 +731,7 @@
       if (ev.event_kind === "proximity") title = idOf(ev.mmsi_a) + " ↔ " + idOf(ev.mmsi_b);
       else title = vname(ev) || "MMSI " + idOf(ev.mmsi);
       var it = { lat: ev.lat, lon: ev.lon, cat: cat, day: day(ev.gap_start_utc || ev.start_utc), len: lenClass(ev.length_m, null),
-        glab: isGap ? (lab || "unlabelled") : null };
+        glab: isGap ? (lab || "unlabelled") : null, src: "phase3", rec: ev };
       it.tip = tip(esc(title), "Phase 3 · " + esc(lab) + (isNum(ev.gap_hours) ? " · <b>" + num(ev.gap_hours, 1) + " h</b>" :
         isNum(ev.duration_h) ? " · <b>" + num(ev.duration_h, 1) + " h</b>" : "") + " · " + esc(ts(ev.gap_start_utc || ev.start_utc) || ""));
       it.open = function () {
@@ -1035,7 +1078,11 @@
     var TOOLS = [
       { id: "places", label: "PLACES", toggle: true, title: "Curated place names (Esri's own labels stay off while this is on)" },
       { id: "filter", label: "FILTER", title: "Date range, length class and gap labels" },
-      { id: "integrity", label: "INTEGRITY", title: "Collector health: uptime, pings/min, disconnects" }
+      { id: "integrity", label: "INTEGRITY", title: "Collector health: uptime, pings/min, disconnects" },
+      { id: "csv", label: "GAPS CSV", title: D.public
+        ? "Download the AIS gap list that passes the current filters (no vessel IDs, positions rounded to 0.1°)"
+        : "Download the AIS gap list that passes the current filters (local: MMSIs and exact positions)" },
+      { id: "link", label: "LINK", title: "Copy a link to this view: position, zoom, base map, layers and filters" }
     ];
     on.places = (D.places || []).length > 0;
     var toolsEl = $("drk-tools");
@@ -1049,6 +1096,8 @@
       b.addEventListener("click", function () {
         if (p.id === "integrity") { select(null); openIntegrity(); return; }
         if (p.id === "filter") { toggleFilters(); return; }
+        if (p.id === "csv") { downloadGaps(); return; }
+        if (p.id === "link") { copyLink(p.el); return; }
         on.places = !on.places;
         applyBase();
         drawPlaces();
@@ -1079,12 +1128,19 @@
           p.el.innerHTML = '<span class="sw">' + swatch("filter") + "</span>FILTER" + (nf ? ' <span class="drk-nf">' + nf + "</span>" : "");
           p.el.classList.toggle("is-on", !filtersEl.hidden);
           p.el.setAttribute("aria-expanded", filtersEl.hidden ? "false" : "true");
+        } else if (p.id === "csv") {
+          var ng = gItems.filter(passes).length;
+          p.el.innerHTML = "⤓ GAPS CSV" + ' <span class="n">' + num(ng, 0) + "</span>";
+          p.el.classList.toggle("is-empty", !ng);
+        } else if (p.id === "link") {
+          if (!p.el.dataset.flash) p.el.innerHTML = "⧉ LINK";
         } else {
           p.el.innerHTML = '<span class="sw">' + swatch("integrity") + "</span>INTEGRITY" +
             (D.health && isNum(D.health.uptime_frac) ? ' <span class="n">' + num(D.health.uptime_frac * 100, 0) + "%</span>" : "");
           p.el.classList.toggle("is-on", !!D.health);
         }
       });
+      syncHash();
     }
 
     // --------------------------------------------------------------- filter panel (collapsible, in the HUD)
@@ -1111,6 +1167,7 @@
     }
     function filtersChanged() {
       applyStatic();
+      if (srch) runSearch();
       drawPoints();
       renderDock();
       updateHud();
@@ -1139,6 +1196,201 @@
       renderDock();
     }
     $("drk-filter-toggle").addEventListener("click", function () { toggleFilters(); });
+
+    // --------------------------------------------------------------- gap list download (CSV)
+    // Every AIS gap (Phase 1 dark gaps + Phase 3 gap events) that passes the current filters, whether or
+    // not it is in view. The public map's download keeps only coarse, non-identifying columns: no vessel
+    // IDs (not even the hashed ones), no names, no end points, positions rounded to 0.1° (~11 km).
+    function gapCsv() { return gapCsvText(gItems.filter(passes), !!D.public); }
+    function downloadGaps() {
+      var out = gapCsv();
+      var stamp = String(D.generated_utc || "").slice(0, 10).replace(/-/g, "");
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([out.text], { type: "text/csv;charset=utf-8" }));
+      a.download = "drk_vssl_gaps_" + (D.public ? "public_" : "local_") + (stamp || "map") + ".csv";
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 0);
+    }
+    window.DRK_GAP_CSV = gapCsv;   // for the console
+
+    // --------------------------------------------------------------- vessel search (local map only)
+    // Searches the latest AIS position of every vessel by MMSI, IMO, name or call sign. The public map
+    // has no vessel layer and no IDs, so the box is never shown there.
+    var srch = !D.public && vItems.length ? $("drk-search") : null;
+    var srchIn = srch && $("drk-search-in"), srchRes = srch && $("drk-search-res"), srchHits = [], srchIx = -1;
+    var pulse = null;
+    function norm(s) { return String(s === null || s === undefined ? "" : s).toLowerCase().replace(/\s+/g, " ").trim(); }
+    function runSearch() {
+      if (!srch) return;
+      var q = norm(srchIn.value);
+      srchHits = [];
+      srchIx = -1;
+      if (q.length >= 2) {
+        var digits = /^\d+$/.test(q);
+        vItems.forEach(function (it) {
+          var v = it.rec, score = -1;
+          var m = String(v.mmsi || ""), imo = String(v.imo || ""), nm = norm(v.vessel_name), cs = norm(v.callsign || v.call_sign);
+          if (digits) {
+            if (m === q || imo === q) score = 0;
+            else if (m.indexOf(q) === 0 || imo.indexOf(q) === 0) score = 1;
+            else if (m.indexOf(q) >= 0) score = 3;
+          } else {
+            if (nm === q || cs === q) score = 0;
+            else if (nm.indexOf(q) === 0) score = 1;
+            else if (nm.indexOf(" " + q) >= 0) score = 2;
+            else if (nm.indexOf(q) >= 0 || (cs && cs.indexOf(q) === 0)) score = 3;
+          }
+          if (score >= 0) srchHits.push({ it: it, s: score });
+        });
+        srchHits.sort(function (a, b) {
+          return a.s - b.s || (b.it.cat === "big") - (a.it.cat === "big") || String(a.it.title).localeCompare(String(b.it.title));
+        });
+      }
+      var total = srchHits.length;
+      srchHits = srchHits.slice(0, 8);
+      if (q.length < 2) { srchRes.innerHTML = ""; srchRes.hidden = true; return; }
+      srchRes.hidden = false;
+      srchRes.innerHTML = total ? srchHits.map(function (h, i) {
+        var v = h.it.rec, hidden = !passes(h.it) ? ' <span class="drk-s-flag">FILTERED</span>' : "";
+        return '<button type="button" class="drk-s-hit" role="option" data-i="' + i + '"><b>' + esc(v.vessel_name || "MMSI " + idOf(v.mmsi)) + "</b>" + hidden +
+          '<span class="m">MMSI ' + esc(idOf(v.mmsi)) + (isNum(v.length_m) ? " · " + num(v.length_m, 0) + " m" : "") +
+          (v.ship_type_label ? " · " + esc(v.ship_type_label) : "") + " · " + esc(ts(v.ts_utc) || "") + "</span></button>";
+      }).join("") + (total > srchHits.length ? '<div class="drk-s-more">+' + num(total - srchHits.length, 0) + " more · keep typing</div>" : "")
+        : '<div class="drk-s-more">No vessel matches “' + esc(srchIn.value.trim()) + "”</div>";
+    }
+    function pickVessel(it) {
+      if (!it) return;
+      if (!on[it.cat]) { on[it.cat] = true; renderDock(); }     // make sure its layer is on
+      srchRes.hidden = true;
+      srchIn.blur();
+      if (pulse) map.removeLayer(pulse);
+      pulse = L.marker([it.lat, it.lon], { pane: "drk-clusters", interactive: false, keyboard: false,
+        icon: L.divIcon({ className: "drk-pulse-icon", iconSize: [0, 0], html: '<span class="drk-pulse"></span>' }) }).addTo(map);
+      var pl = pulse;
+      setTimeout(function () { if (pulse === pl) { map.removeLayer(pl); pulse = null; } }, 6000);
+      map.flyTo([it.lat, it.lon], Math.max(map.getZoom(), 13), { duration: 0.8 });
+      map.once("moveend", function () { if (it.sel && map.hasLayer(it.sel)) select(it.sel); });
+      it.open();
+    }
+    if (srch) {
+      srch.hidden = false;
+      srchIn.addEventListener("input", runSearch);
+      srchIn.addEventListener("focus", function () { if (srchIn.value.trim().length >= 2) runSearch(); });
+      srchIn.addEventListener("keydown", function (e) {
+        var btns = srchRes.querySelectorAll(".drk-s-hit");
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          if (!btns.length) return;
+          e.preventDefault();
+          srchIx = (srchIx + (e.key === "ArrowDown" ? 1 : -1) + btns.length) % btns.length;
+          btns.forEach(function (b, i) { b.classList.toggle("is-act", i === srchIx); });
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          var h = srchHits[srchIx >= 0 ? srchIx : 0];
+          if (h) pickVessel(h.it);
+        } else if (e.key === "Escape") {
+          e.stopPropagation();
+          srchIn.value = "";
+          runSearch();
+          srchIn.blur();
+        }
+      });
+      srchRes.addEventListener("click", function (e) {
+        var b = e.target.closest && e.target.closest(".drk-s-hit");
+        if (b) pickVessel(srchHits[+b.getAttribute("data-i")].it);
+      });
+      document.addEventListener("click", function (e) { if (!srch.contains(e.target)) srchRes.hidden = true; });
+    }
+
+    // --------------------------------------------------------------- shareable view link (URL hash)
+    // #v=ZOOM/LAT/LON&b=BASE&l=layer,layer&p=0|1 plus d=FROM~TO, len=..., lab=... when a filter differs from
+    // its default. The hash holds only the viewer's own view state (map centre, toggles), never data.
+    // It is kept current with history.replaceState, so the address bar is always a shareable link.
+    var hashReady = false, lastHash = "";
+    function stateHash() {
+      var c = map.getCenter(), z = map.getZoom(), d = defaults();
+      var parts = ["v=" + (Math.round(z * 100) / 100) + "/" + c.lat.toFixed(4) + "/" + c.lng.toFixed(4),
+        "b=" + bases[baseIx].id,
+        "l=" + LAYERS.filter(function (p) { return on[p.id]; }).map(function (p) { return p.id; }).join(","),
+        "p=" + (on.places ? 1 : 0)];
+      if (F.from !== d.from || F.to !== d.to) parts.push("d=" + (F.from || "") + "~" + (F.to || ""));
+      if (["ge", "below", "unknown"].some(function (k) { return F.len[k] !== d.len[k]; }))
+        parts.push("len=" + ["ge", "below", "unknown"].filter(function (k) { return F.len[k]; }).join(","));
+      if (labs.some(function (k) { return F.lab[k] !== d.lab[k]; }))
+        parts.push("lab=" + labs.filter(function (k) { return F.lab[k]; }).map(encodeURIComponent).join(","));
+      return "#" + parts.join("&");
+    }
+    function syncHash() {
+      if (!hashReady) return;
+      var h = stateHash();
+      if (h === lastHash) return;
+      lastHash = h;
+      try { history.replaceState(null, "", h); } catch (e) { /* sandboxed iframe: no history access */ }
+    }
+    // Apply a hash. Returns the [lat, lon, zoom] view it named, or null. Unknown keys and values are ignored.
+    function readHash(h) {
+      var q = {};
+      String(h || "").replace(/^#/, "").split("&").forEach(function (kv) {
+        var i = kv.indexOf("=");
+        if (i > 0) q[kv.slice(0, i)] = kv.slice(i + 1);
+      });
+      var view = null, DATE = /^\d{4}-\d{2}-\d{2}$/;
+      if (q.v) {
+        var v = q.v.split("/").map(Number);
+        if (v.length === 3 && v.every(isFinite) && Math.abs(v[1]) <= 90 && Math.abs(v[2]) <= 180)
+          view = [v[1], v[2], Math.min(18, Math.max(5, v[0]))];
+      }
+      if (q.b) bases.forEach(function (bs, i) { if (bs.id === q.b.toUpperCase()) baseIx = i; });
+      if (q.l !== undefined) {
+        var want = {};
+        q.l.split(",").forEach(function (k) { want[k] = 1; });
+        LAYERS.forEach(function (p) { on[p.id] = !!want[p.id] && RAW[p.id] > 0; });
+      }
+      if (q.p !== undefined) on.places = q.p === "1" && (D.places || []).length > 0;
+      F = defaults();
+      if (q.d) {
+        var dd = q.d.split("~");
+        if (DATE.test(dd[0])) F.from = dd[0] < DMIN ? DMIN : dd[0];
+        if (DATE.test(dd[1])) F.to = dd[1] > DMAX ? DMAX : dd[1];
+        if (F.from && F.to && F.from > F.to) { var x = F.from; F.from = F.to; F.to = x; }
+      }
+      if (q.len !== undefined) {
+        var lw = {};
+        q.len.split(",").forEach(function (k) { lw[k] = 1; });
+        ["ge", "below", "unknown"].forEach(function (k) { F.len[k] = !!lw[k]; });
+      }
+      if (q.lab !== undefined) {
+        var bw = {};
+        q.lab.split(",").forEach(function (k) { bw[decodeURIComponent(k)] = 1; });
+        labs.forEach(function (k) { F.lab[k] = !!bw[k]; });
+      }
+      return view;
+    }
+    function copyLink(el) {
+      hashReady = true;
+      syncHash();
+      var url = location.href, done = function (ok) {
+        el.dataset.flash = "1";
+        el.innerHTML = ok ? "✓ COPIED" : "⧉ COPY FROM ADDRESS BAR";
+        setTimeout(function () { delete el.dataset.flash; renderDock(); }, 1600);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url).then(function () { done(true); }, function () { done(false); });
+      else done(false);
+    }
+    window.addEventListener("hashchange", function () {
+      if (location.hash === lastHash) return;
+      var view = readHash(location.hash);
+      renderFilters();
+      setBase(baseIx);
+      applyBase();
+      applyStatic();
+      LAYERS.forEach(function (p) { if (!p.pt) apply(p.id); });
+      if (view) map.setView([view[0], view[1]], view[2]);
+      drawPoints();
+      drawPlaces();
+      renderDock();
+      updateHud();
+    });
 
     // --------------------------------------------------------------- HUD
     function updateHud() {
@@ -1248,23 +1500,27 @@
 
     function zoomClass() { map.getContainer().classList.toggle("drk-z-lo", map.getZoom() < 11); }
     map.on("zoomend", zoomClass);
-    map.on("moveend", function () { drawGrid(); drawPoints(); drawPlaces(); updateHud(); });
+    map.on("moveend", function () { drawGrid(); drawPoints(); drawPlaces(); updateHud(); syncHash(); });
 
+    var startView = location.hash.length > 1 ? readHash(location.hash) : null;
     renderFilters();
     applyStatic();
     LAYERS.forEach(function (p) { if (!p.pt) apply(p.id); });
-    setBase(0);
+    setBase(baseIx);
     setHudCollapsed(!!UI.embed);
     setDockCollapsed(!!UI.embed);
     renderDock();
     map.invalidateSize();
-    map.fitBounds(aoi, { padding: [24, 24] });
+    if (startView) map.setView([startView[0], startView[1]], startView[2]);
+    else map.fitBounds(aoi, { padding: [24, 24] });
     zoomClass();
     drawGrid();
     drawPoints();
     drawPlaces();
     updateHud();
     syncDock();
+    hashReady = true;
+    if (startView || location.hash.length > 1) syncHash();   // normalise a pasted link
     window.DRK_READY = true;
   }
 

@@ -26,6 +26,10 @@ so the map always carries that run's Phase 2 SAR and Phase 3/4 outputs.
 The HTML needs internet only for the Leaflet library (unpkg) and base-map tiles (Esri). S2 chips and S1 quicklooks are
 linked by relative path (keep the outputs/ folder together), or embedded as base64 with --standalone.
 --public never carries chips, SAR scenes, file paths or SAR scene stems (they give the exact crop centre).
+In the browser (map/assets/map.js): the address bar's #hash always holds the current view, base map, layers
+and filters, so it is a shareable link (LINK copies it); a vessel search box (MMSI, IMO, name, call sign) on the
+local map only; GAPS CSV downloads the gap list that passes the filters. In --public builds the CSV has no vessel
+IDs (not even hashed ones), no names, no end points, and positions rounded to 0.1 deg.
 Needs: pandas, pyarrow, h3, duckdb (no folium).
 Labels are the pipeline's observable telemetry labels, shown unchanged.
 

@@ -310,3 +310,74 @@ def test_public_map_has_no_sar_scenes(project, monkeypatch):
 def test_missing_crop_marks_scene_missing(project):
     sc = build_map.build(project)["payload"]["scenes"]
     assert len(sc) == 1 and sc[0]["missing"] is True and "src" not in sc[0]
+
+
+# --------------------------------------------------------------------------- #
+# Map polish: share link, vessel search, gap list CSV
+# --------------------------------------------------------------------------- #
+import re  # noqa: E402
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+
+MAP_JS = Path(build_map.ASSETS_DIR) / "map.js"
+
+
+def _js_list(name: str) -> list[str]:
+    src = MAP_JS.read_text(encoding="utf-8")
+    m = re.search(r"var " + name + r" = \[(.*?)\];", src, re.S)
+    assert m, name
+    return re.findall(r'"([^"]+)"', m.group(1))
+
+
+def test_public_csv_columns_carry_no_ids_or_exact_positions():
+    cols = _js_list("CSV_PUBLIC")
+    banned = set(build_map.ID_FIELDS) | set(build_map.NAME_FIELDS) | set(build_map.PATH_FIELDS)
+    banned |= {"lat", "lon", "end_lat", "end_lon", "start_lat", "start_lon", "gap_id", "detection_id", "target_id"}
+    assert not banned & set(cols), banned & set(cols)
+    assert {"lat_approx", "lon_approx"} <= set(cols)
+    assert "mmsi" in _js_list("CSV_LOCAL")
+
+
+def test_shell_has_search_and_tools(project):
+    html = build_map.build(project)["path"].read_text(encoding="utf-8")
+    assert 'id="drk-search-in"' in html and 'id="drk-search" class="drk-search" role="search" hidden' in html
+    for marker in ('id: "csv"', 'id: "link"', "function readHash", "history.replaceState"):
+        assert marker in html, marker
+    # the search box only switches on for the local map (public payload has no vessels and public=True)
+    assert "var srch = !D.public && vItems.length" in html
+
+
+NODE = shutil.which("node")
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_gap_csv_text_public_and_local():
+    """Run the pure CSV builder from map.js under node (no browser, no Leaflet)."""
+    items = [
+        {"src": "phase1", "glab": "open_water_candidate", "len": "ge", "lat": 1.8123, "lon": 104.7391,
+         "rec": {"mmsi": 563000001, "vessel_name": "=HYPERLINK(\"x\")", "effective_gap_minutes": 90,
+                 "gap_start_utc": "2026-11-28T10:00:00Z", "gap_end_utc": "2026-11-28T11:30:00Z",
+                 "end_lat": 1.9, "end_lon": 104.8, "category_reason": "a, b"}},
+        {"src": "phase3", "glab": "COVERED_AIS_GAP", "len": "unknown", "lat": 1.5, "lon": 104.25,
+         "rec": {"mmsi": "Vessel #ABC123", "gap_hours": 7.5, "gap_start_utc": "2026-11-27T00:00:00Z"}},
+    ]
+    script = (
+        "global.window = {}; global.document = { readyState: 'loading', addEventListener: function () {} };\n"
+        "require(process.argv[1]);\n"
+        "var items = JSON.parse(process.argv[2]);\n"
+        "process.stdout.write(JSON.stringify([window.DRK_gapCsvText(items, true), window.DRK_gapCsvText(items, false)]));\n"
+    )
+    out = subprocess.run([NODE, "-e", script, str(MAP_JS), json.dumps(items)], capture_output=True, text=True, check=True)
+    pub, loc = json.loads(out.stdout)
+    assert pub["n"] == loc["n"] == 2
+    p_lines = pub["text"].strip().split("\r\n")
+    assert p_lines[0] == "source,label,length_class,start_utc,end_utc,duration_h,lat_approx,lon_approx"
+    assert p_lines[1] == "phase3_gap_event,COVERED_AIS_GAP,unknown,2026-11-27T00:00:00Z,,7.50,1.5,104.3"  # sorted by start
+    assert p_lines[2].endswith(",1.50,1.8,104.7")
+    for secret in ("563000001", "Vessel #", "HYPERLINK", "1.8123", "104.7391", "1.9", "104.8"):
+        assert secret not in pub["text"], secret
+    l_lines = loc["text"].strip().split("\r\n")
+    assert l_lines[0].startswith("source,label,mmsi,vessel_name")
+    assert "563000001" in loc["text"] and "1.8123" in loc["text"]
+    assert "\"'=HYPERLINK(\"\"x\"\")\"" in loc["text"]   # formula neutralised and quoted
+    assert '"a, b"' in loc["text"]
